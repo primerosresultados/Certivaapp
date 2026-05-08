@@ -51,7 +51,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { useToast } from "@/hooks/use-toast";
 import { queryClient, apiRequest } from "@/lib/queryClient";
-import { isUnauthorizedError } from "@/lib/authUtils";
+import { isUnauthorizedError, validateRut } from "@/lib/authUtils";
 import { 
   Plus, 
   Pencil, 
@@ -67,7 +67,10 @@ import type { StudentWithCompany, Company } from "@shared/schema";
 
 const formSchema = z.object({
   name: z.string().min(2, "El nombre debe tener al menos 2 caracteres"),
-  rut: z.string().min(1, "RUT requerido"),
+  rut: z.string().min(1, "RUT requerido").refine(
+    (val) => validateRut(val),
+    { message: "RUT inválido (verifique el dígito verificador)" }
+  ),
   email: z.string().email("Email inválido").optional().or(z.literal("")),
   phone: z.string().optional(),
   companyId: z.string().optional().nullable(),

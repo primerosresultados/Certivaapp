@@ -70,7 +70,7 @@ type TemplatePreset = {
 };
 import * as XLSX from "xlsx";
 import type { CertificateWithType, CertificateType, CustomField, Company } from "@shared/schema";
-import { getCertificateStatus, formatDate, formatRut } from "@/lib/authUtils";
+import { getCertificateStatus, formatDate, formatRut, validateRut } from "@/lib/authUtils";
 
 // Extended type for certificate type with custom fields from API
 type CertificateTypeWithFields = CertificateType & {
@@ -205,7 +205,10 @@ function MobileCard({ certificate, onDownload }: { certificate: CertificateWithT
 
 const createCertificateSchema = z.object({
   studentName: z.string().min(2, "El nombre debe tener al menos 2 caracteres"),
-  studentRut: z.string().min(1, "RUT requerido"),
+  studentRut: z.string().min(1, "RUT requerido").refine(
+    (val) => validateRut(val),
+    { message: "RUT inválido (verifique el dígito verificador)" }
+  ),
   certificateTypeId: z.string().min(1, "Seleccione un tipo de certificado"),
   issueDate: z.string().min(1, "Fecha de emisión requerida"),
 });
@@ -713,7 +716,18 @@ export default function Certificates() {
       });
 
       if (result.errors && result.errors.length > 0) {
-        setImportErrors(result.errors);
+        const formattedErrors: string[] = result.errors.map((err: any) => {
+          if (typeof err === "string") return err;
+          if (err && typeof err === "object") {
+            const row = err.row ?? "?";
+            const messages = Array.isArray(err.errors)
+              ? err.errors.join(", ")
+              : (err.message || JSON.stringify(err));
+            return `Fila ${row}: ${messages}`;
+          }
+          return String(err);
+        });
+        setImportErrors(formattedErrors);
       } else {
         setMassImportDialogOpen(false);
         resetImportState();
