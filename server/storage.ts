@@ -124,6 +124,7 @@ export interface IStorage {
   // Import Batches
   createImportBatch(data: { fileName: string; totalRecords: number; importedById: string; businessId?: string; importType?: string }): Promise<ImportBatch>;
   updateImportBatch(id: string, data: Partial<ImportBatch>): Promise<ImportBatch | undefined>;
+  getImportBatch(id: string): Promise<ImportBatch | undefined>;
   getImportHistory(businessId?: string): Promise<ImportBatch[]>;
   getCertificatesByBatchId(batchId: string): Promise<CertificateWithType[]>;
 
@@ -691,6 +692,11 @@ export class DatabaseStorage implements IStorage {
 
   async updateImportBatch(id: string, data: Partial<ImportBatch>): Promise<ImportBatch | undefined> {
     const [batch] = await db.update(importBatches).set(data).where(eq(importBatches.id, id)).returning();
+    return batch;
+  }
+
+  async getImportBatch(id: string): Promise<ImportBatch | undefined> {
+    const [batch] = await db.select().from(importBatches).where(eq(importBatches.id, id));
     return batch;
   }
 

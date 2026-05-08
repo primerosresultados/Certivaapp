@@ -31,9 +31,24 @@ import { z } from "zod";
 const upload = multer({ storage: multer.memoryStorage() });
 
 function validateRut(rut: string): boolean {
-  // Validate RUT: must be between 2 and 12 characters (Chilean RUTs are 7-9 digits + verifier)
+  // Validate Chilean RUT with módulo 11 verifier digit
   const cleanRut = rut.replace(/[^0-9kK]/g, '');
-  return cleanRut.length >= 2 && cleanRut.length <= 12;
+  if (cleanRut.length < 2 || cleanRut.length > 12) return false;
+
+  const body = cleanRut.slice(0, -1);
+  const verifier = cleanRut.slice(-1).toUpperCase();
+  if (!/^\d+$/.test(body)) return false;
+
+  let sum = 0;
+  let multiplier = 2;
+  for (let i = body.length - 1; i >= 0; i--) {
+    sum += parseInt(body[i], 10) * multiplier;
+    multiplier = multiplier === 7 ? 2 : multiplier + 1;
+  }
+
+  const expected = 11 - (sum % 11);
+  const expectedChar = expected === 11 ? '0' : expected === 10 ? 'K' : String(expected);
+  return verifier === expectedChar;
 }
 
 function generateCertificateNumber(): string {
@@ -802,6 +817,9 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       if (!validation.success) {
         return res.status(400).json({ message: "Invalid data", errors: validation.error.flatten() });
       }
+      if (typeof validation.data.validityMonths === "number" && validation.data.validityMonths < 1) {
+        return res.status(400).json({ message: "La validez debe ser de al menos 1 mes" });
+      }
       const type = await storage.createCertificateType(validation.data);
       res.status(201).json(type);
     } catch (error) {
@@ -813,7 +831,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   app.patch("/api/certificate-types/:id", isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      
+
       // Verify ownership unless superadmin
       if (!isSuperadmin(req.user!)) {
         const existingType = await storage.getCertificateType(id);
@@ -821,7 +839,14 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
           return res.status(403).json({ message: "Cannot modify certificate types from other businesses" });
         }
       }
-      
+
+      if (req.body.validityMonths !== undefined) {
+        const months = Number(req.body.validityMonths);
+        if (!Number.isFinite(months) || months < 1) {
+          return res.status(400).json({ message: "La validez debe ser de al menos 1 mes" });
+        }
+      }
+
       const type = await storage.updateCertificateType(id, req.body);
       if (!type) {
         return res.status(404).json({ message: "Certificate type not found" });
@@ -1525,13 +1550,28 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       }
 
       // Get certificate type and validate it belongs to the user's business
-      const certificateType = await storage.getCertificateType(certificateTypeId);
+      const certificateType = await storage.getCertificateTypeWithDetails(certificateTypeId);
       if (!certificateType) {
         return res.status(404).json({ message: "Tipo de certificado no encontrado" });
       }
 
       if (!isSuperadmin(req.user!) && certificateType.businessId !== businessId) {
         return res.status(403).json({ message: "No tiene acceso a este tipo de certificado" });
+      }
+
+      // Validate required custom fields
+      const requiredCustomFields = (certificateType.customFields || []).filter(f => f.isRequired);
+      const missingRequired: string[] = [];
+      for (const field of requiredCustomFields) {
+        const value = customFieldValues?.[field.fieldName];
+        if (!value || String(value).trim() === "") {
+          missingRequired.push(field.fieldLabel);
+        }
+      }
+      if (missingRequired.length > 0) {
+        return res.status(400).json({
+          message: `Campos requeridos faltantes: ${missingRequired.join(", ")}`,
+        });
       }
 
       // Validate company if provided
@@ -2294,6 +2334,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
   // ============= IMPORT =============
   app.post("/api/import", isAuthenticated, requireAdminOrOperator, upload.single("file"), async (req: Request, res: Response) => {
+    let batchIdForRollback: string | null = null;
     try {
       if (!req.file) {
         return res.status(400).json({ message: "No file uploaded" });
@@ -2350,6 +2391,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
         businessId: businessId || undefined,
         importType: 'certificates',
       });
+      batchIdForRollback = batch.id;
 
       // Find column indices - use exact header matching to avoid false positives
       const normalizeHeader = (h: any) => String(h).toLowerCase().trim();
@@ -2415,6 +2457,9 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
         importBatchId?: string;
       }> = [];
       const errors: Array<{ row: number; errors: string[] }> = [];
+      // Intra-file caches to avoid race conditions creating duplicate companies/students
+      const companyCacheByName = new Map<string, string>();
+      const studentCacheByRut = new Map<string, string>();
 
       for (let i = 0; i < dataRows.length; i++) {
         const row = dataRows[i] as unknown[];
@@ -2475,32 +2520,45 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
         let companyId: string | undefined = undefined;
         if (companyName && companyName.length >= 2 && businessId) {
           const normalizedCompanyName = companyName.trim();
-          let company = await storage.getCompanyByName(normalizedCompanyName, businessId);
-          if (!company) {
-            company = await storage.createCompany({
-              name: normalizedCompanyName,
-              businessId,
-            });
+          const cacheKey = normalizedCompanyName.toLowerCase();
+          const cachedId = companyCacheByName.get(cacheKey);
+          if (cachedId) {
+            companyId = cachedId;
+          } else {
+            let company = await storage.getCompanyByName(normalizedCompanyName, businessId);
+            if (!company) {
+              company = await storage.createCompany({
+                name: normalizedCompanyName,
+                businessId,
+              });
+            }
+            companyId = company.id;
+            companyCacheByName.set(cacheKey, company.id);
           }
-          companyId = company.id;
         }
 
         // Find or create student (respecting existing associations)
         let studentId: string | undefined = undefined;
         if (businessId) {
-          let student = await storage.getStudentByRut(studentRut, businessId);
-          if (!student) {
-            student = await storage.createStudent({
-              name: studentName,
-              rut: studentRut,
-              email: studentEmail || undefined,
-              phone: studentPhone || undefined,
-              companyId: companyId || undefined,
-              businessId,
-            });
+          const cachedStudentId = studentCacheByRut.get(studentRut);
+          if (cachedStudentId) {
+            studentId = cachedStudentId;
+          } else {
+            let student = await storage.getStudentByRut(studentRut, businessId);
+            if (!student) {
+              student = await storage.createStudent({
+                name: studentName,
+                rut: studentRut,
+                email: studentEmail || undefined,
+                phone: studentPhone || undefined,
+                companyId: companyId || undefined,
+                businessId,
+              });
+            }
+            // Note: We don't update existing student's company to preserve data integrity
+            studentId = student.id;
+            studentCacheByRut.set(studentRut, student.id);
           }
-          // Note: We don't update existing student's company to preserve data integrity
-          studentId = student.id;
         }
 
         // Calculate expiry date
@@ -2539,11 +2597,16 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
         await storage.updateCertificate(cert.id, { qrCode: qrDataUrl, validationUrl });
       }
 
-      // Update batch
+      // Update batch with real status
+      const finalStatus = createdCerts.length === 0
+        ? "failed"
+        : errors.length > 0
+          ? "partial"
+          : "completed";
       await storage.updateImportBatch(batch.id, {
         successfulRecords: createdCerts.length,
         failedRecords: errors.length,
-        status: "completed",
+        status: finalStatus,
         errors: errors.length > 0 ? errors : null,
       });
 
@@ -2554,23 +2617,35 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
         successfulRecords: createdCerts.length,
         failed: errors.length,
         errors: errors.slice(0, 10),
+        truncatedErrors: errors.length > 10,
       });
     } catch (error: any) {
       console.error("Error importing:", error?.message || error);
       console.error("Stack:", error?.stack);
+      if (batchIdForRollback) {
+        try {
+          await storage.updateImportBatch(batchIdForRollback, {
+            status: "failed",
+            errors: [{ row: 0, errors: [error?.message || "Unhandled import error"] }],
+          });
+        } catch (rollbackErr) {
+          console.error("Failed to mark import batch as failed:", rollbackErr);
+        }
+      }
       res.status(500).json({ message: error?.message || "Failed to import data" });
     }
   });
 
   // Import students bulk
   app.post("/api/import/students", isAuthenticated, requireAdminOrOperator, upload.single("file"), async (req: Request, res: Response) => {
+    let batchIdForRollback: string | null = null;
     try {
       if (!req.file) {
         return res.status(400).json({ message: "No file uploaded" });
       }
 
       const userId = req.user!.id;
-      const businessId = isSuperadmin(req.user!) 
+      const businessId = isSuperadmin(req.user!)
         ? (req.body.businessId || req.user!.businessId)
         : req.user!.businessId;
 
@@ -2591,6 +2666,16 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
       const headers = jsonData[0] as string[];
       const dataRows = jsonData.slice(1).filter((row) => (row as unknown[]).some(cell => cell !== undefined && cell !== ""));
+
+      // Create import batch for tracking
+      const batch = await storage.createImportBatch({
+        fileName: req.file.originalname,
+        totalRecords: dataRows.length,
+        importedById: userId,
+        businessId: businessId || undefined,
+        importType: 'students',
+      });
+      batchIdForRollback = batch.id;
 
       // Find column indices - use exact matching for RUT to avoid false positives
       const nameIdx = headers.findIndex(h => /nombre/i.test(String(h)) || /name/i.test(String(h)));
@@ -2655,27 +2740,53 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
       const createdStudents = await storage.createStudents(studentsToCreate);
 
+      const finalStatus = createdStudents.length === 0
+        ? "failed"
+        : errors.length > 0
+          ? "partial"
+          : "completed";
+      await storage.updateImportBatch(batch.id, {
+        successfulRecords: createdStudents.length,
+        failedRecords: errors.length,
+        status: finalStatus,
+        errors: errors.length > 0 ? errors : null,
+      });
+
       res.json({
         message: "Import completed",
         created: createdStudents.length,
+        successfulRecords: createdStudents.length,
+        totalRecords: dataRows.length,
         failed: errors.length,
         errors: errors.slice(0, 10),
+        truncatedErrors: errors.length > 10,
       });
-    } catch (error) {
+    } catch (error: any) {
       console.error("Error importing students:", error);
+      if (batchIdForRollback) {
+        try {
+          await storage.updateImportBatch(batchIdForRollback, {
+            status: "failed",
+            errors: [{ row: 0, errors: [error?.message || "Unhandled import error"] }],
+          });
+        } catch (rollbackErr) {
+          console.error("Failed to mark students import batch as failed:", rollbackErr);
+        }
+      }
       res.status(500).json({ message: "Failed to import students" });
     }
   });
 
   // Import companies bulk
   app.post("/api/import/companies", isAuthenticated, requireAdminOrOperator, upload.single("file"), async (req: Request, res: Response) => {
+    let batchIdForRollback: string | null = null;
     try {
       if (!req.file) {
         return res.status(400).json({ message: "No file uploaded" });
       }
 
       const userId = req.user!.id;
-      const businessId = isSuperadmin(req.user!) 
+      const businessId = isSuperadmin(req.user!)
         ? (req.body.businessId || req.user!.businessId)
         : req.user!.businessId;
 
@@ -2696,6 +2807,16 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
       const headers = jsonData[0] as string[];
       const dataRows = jsonData.slice(1).filter((row) => (row as unknown[]).some(cell => cell !== undefined && cell !== ""));
+
+      // Create import batch for tracking
+      const batch = await storage.createImportBatch({
+        fileName: req.file.originalname,
+        totalRecords: dataRows.length,
+        importedById: userId,
+        businessId: businessId || undefined,
+        importType: 'companies',
+      });
+      batchIdForRollback = batch.id;
 
       // Find column indices
       const nameIdx = headers.findIndex(h => /nombre|name|empresa|company/i.test(String(h)));
@@ -2764,14 +2885,39 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
       const createdCompanies = await storage.createCompanies(companiesToCreate);
 
+      const finalStatus = createdCompanies.length === 0
+        ? "failed"
+        : errors.length > 0
+          ? "partial"
+          : "completed";
+      await storage.updateImportBatch(batch.id, {
+        successfulRecords: createdCompanies.length,
+        failedRecords: errors.length,
+        status: finalStatus,
+        errors: errors.length > 0 ? errors : null,
+      });
+
       res.json({
         message: "Import completed",
         created: createdCompanies.length,
+        successfulRecords: createdCompanies.length,
+        totalRecords: dataRows.length,
         failed: errors.length,
         errors: errors.slice(0, 10),
+        truncatedErrors: errors.length > 10,
       });
-    } catch (error) {
+    } catch (error: any) {
       console.error("Error importing companies:", error);
+      if (batchIdForRollback) {
+        try {
+          await storage.updateImportBatch(batchIdForRollback, {
+            status: "failed",
+            errors: [{ row: 0, errors: [error?.message || "Unhandled import error"] }],
+          });
+        } catch (rollbackErr) {
+          console.error("Failed to mark companies import batch as failed:", rollbackErr);
+        }
+      }
       res.status(500).json({ message: "Failed to import companies" });
     }
   });
@@ -2793,6 +2939,13 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   app.get("/api/import/:batchId/certificates", isAuthenticated, requireAnyRole, async (req: Request, res: Response) => {
     try {
       const { batchId } = req.params;
+      const batch = await storage.getImportBatch(batchId);
+      if (!batch) {
+        return res.status(404).json({ message: "Lote no encontrado" });
+      }
+      if (!isSuperadmin(req.user!) && batch.businessId !== req.user!.businessId) {
+        return res.status(404).json({ message: "Lote no encontrado" });
+      }
       const certs = await storage.getCertificatesByBatchId(batchId);
       res.json(certs);
     } catch (error) {
@@ -2805,6 +2958,13 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   app.get("/api/import/:batchId/certificates/zip", isAuthenticated, requireAnyRole, async (req: Request, res: Response) => {
     try {
       const { batchId } = req.params;
+      const batch = await storage.getImportBatch(batchId);
+      if (!batch) {
+        return res.status(404).json({ message: "Lote no encontrado" });
+      }
+      if (!isSuperadmin(req.user!) && batch.businessId !== req.user!.businessId) {
+        return res.status(404).json({ message: "Lote no encontrado" });
+      }
       const certsToExport = await storage.getCertificatesByBatchId(batchId);
 
       if (certsToExport.length === 0) {
@@ -3061,10 +3221,33 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     try {
       const { id } = req.params;
       const certificate = await storage.getCertificate(id);
-      if (!certificate) {
+      if (!certificate || !certificate.isActive) {
         return res.status(404).json({ message: "Certificate not found" });
       }
-      res.json(certificate);
+      const business = certificate.certificateType?.business;
+      const publicCertificate = {
+        id: certificate.id,
+        certificateNumber: certificate.certificateNumber,
+        studentName: certificate.studentName,
+        studentRut: certificate.studentRut,
+        issueDate: certificate.issueDate,
+        expiryDate: certificate.expiryDate,
+        equipment: certificate.equipment ?? null,
+        nomenclature: certificate.nomenclature ?? null,
+        isActive: certificate.isActive,
+        certificateType: {
+          name: certificate.certificateType?.name,
+          category: certificate.certificateType?.category,
+          business: business
+            ? {
+                name: business.name,
+                logoUrl: business.logoUrl ?? null,
+                infoLink: business.infoLink ?? null,
+              }
+            : null,
+        },
+      };
+      res.json(publicCertificate);
     } catch (error) {
       console.error("Error validating certificate:", error);
       res.status(500).json({ message: "Failed to validate certificate" });

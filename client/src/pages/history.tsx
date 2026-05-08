@@ -79,11 +79,10 @@ function BatchCard({ batch }: { batch: ImportBatch }) {
   const handleDownloadZip = async () => {
     setDownloading(true);
     try {
-      const token = localStorage.getItem("auth_token");
+      const token = localStorage.getItem("accessToken");
       const response = await fetch(`/api/import/${batch.id}/certificates/zip`, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        credentials: "include",
       });
       if (!response.ok) {
         throw new Error("Error al descargar");
