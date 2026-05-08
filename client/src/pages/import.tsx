@@ -168,6 +168,8 @@ export default function Import() {
   const [isDragOver, setIsDragOver] = useState(false);
   const [selectedTypeDetails, setSelectedTypeDetails] = useState<CertificateTypeWithDetails | null>(null);
   const [optionalFields, setOptionalFields] = useState<Record<string, boolean>>({});
+  const [serverErrors, setServerErrors] = useState<string[]>([]);
+  const [serverErrorsTruncated, setServerErrorsTruncated] = useState(false);
 
   // Load custom fields when certificate type is selected
   useEffect(() => {
@@ -229,10 +231,30 @@ export default function Import() {
     },
     onSuccess: (data) => {
       const config = importTypeConfig[activeTab];
+      const created = Number(data.created ?? data.successfulRecords ?? 0);
+      const failed = Number(data.failed ?? 0);
+      const formattedErrors: string[] = Array.isArray(data.errors)
+        ? data.errors.map((err: any) => {
+            if (typeof err === "string") return err;
+            if (err && typeof err === "object") {
+              const row = err.row ?? "?";
+              const messages = Array.isArray(err.errors)
+                ? err.errors.join(", ")
+                : (err.message || JSON.stringify(err));
+              return `Fila ${row}: ${messages}`;
+            }
+            return String(err);
+          })
+        : [];
+
       toast({
-        title: "Importación completada",
-        description: `Se crearon ${data.created} ${config.title.toLowerCase()} correctamente`,
+        title: failed > 0 ? "Importación parcial" : "Importación completada",
+        description: failed > 0
+          ? `Se crearon ${created} ${config.title.toLowerCase()}. ${failed} con errores.`
+          : `Se crearon ${created} ${config.title.toLowerCase()} correctamente`,
+        variant: failed > 0 && created === 0 ? "destructive" : "default",
       });
+
       if (activeTab === "students") {
         queryClient.invalidateQueries({ queryKey: ["/api/students"] });
       } else if (activeTab === "companies") {
@@ -241,7 +263,14 @@ export default function Import() {
         queryClient.invalidateQueries({ queryKey: ["/api/certificates"] });
         queryClient.invalidateQueries({ queryKey: ["/api/dashboard/stats"] });
       }
-      resetForm();
+      queryClient.invalidateQueries({ queryKey: ["/api/import/history"] });
+
+      if (formattedErrors.length > 0) {
+        setServerErrors(formattedErrors);
+        setServerErrorsTruncated(Boolean(data.truncatedErrors));
+      } else {
+        resetForm();
+      }
     },
     onError: (error) => {
       if (isUnauthorizedError(error)) {
@@ -414,6 +443,8 @@ export default function Import() {
     setSelectedTypeId("");
     setUploadProgress(0);
     setOptionalFields({});
+    setServerErrors([]);
+    setServerErrorsTruncated(false);
   };
 
   const toggleOptionalField = (key: string) => {
@@ -785,6 +816,25 @@ export default function Import() {
                       <AlertTitle>Registros con errores</AlertTitle>
                       <AlertDescription>
                         Se encontraron {previewData.invalidRows} registros con errores que serán omitidos durante la importación.
+                      </AlertDescription>
+                    </Alert>
+                  )}
+
+                  {serverErrors.length > 0 && (
+                    <Alert variant="destructive">
+                      <AlertTriangle className="w-4 h-4" />
+                      <AlertTitle>Errores del servidor</AlertTitle>
+                      <AlertDescription>
+                        <ul className="list-disc pl-4 space-y-1 mt-2">
+                          {serverErrors.map((err, i) => (
+                            <li key={i} className="text-sm">{err}</li>
+                          ))}
+                        </ul>
+                        {serverErrorsTruncated && (
+                          <p className="text-xs mt-2 italic">
+                            (Mostrando los primeros errores. Hay más errores que no se muestran.)
+                          </p>
+                        )}
                       </AlertDescription>
                     </Alert>
                   )}
