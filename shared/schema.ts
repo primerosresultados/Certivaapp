@@ -9,6 +9,7 @@ import {
   integer,
   boolean,
   date,
+  uniqueIndex,
 } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
@@ -451,3 +452,203 @@ export type DashboardStats = {
 export type UserWithBusiness = User & {
   business?: Business | null;
 };
+
+// ============= CURSOS ONLINE (videos + quiz) =============
+
+// Course: videos + quiz that a student completes online before the in-person exam
+export const courses = pgTable("courses", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  title: varchar("title", { length: 255 }).notNull(),
+  description: text("description"),
+  certificateTypeId: varchar("certificate_type_id").references(() => certificateTypes.id, { onDelete: "set null" }),
+  // Token used in the public link the business shares with students
+  publicToken: varchar("public_token", { length: 40 }).notNull().unique(),
+  // Minimum score (0-100) to pass the online quiz
+  passingScore: integer("passing_score").notNull().default(70),
+  // Max quiz attempts per student (0 = unlimited)
+  maxAttempts: integer("max_attempts").notNull().default(3),
+  // Seconds the student has to answer each question (0 = no limit)
+  secondsPerQuestion: integer("seconds_per_question").notNull().default(120),
+  isPublished: boolean("is_published").notNull().default(false),
+  businessId: varchar("business_id").references(() => businesses.id),
+  createdById: varchar("created_by_id").references(() => users.id),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+}, (table) => [
+  index("idx_courses_business").on(table.businessId),
+]);
+
+export const courseVideoSources = ["url", "file"] as const;
+export type CourseVideoSource = typeof courseVideoSources[number];
+
+// Groups to organise a course's videos ("cápsulas")
+export const courseVideoGroups = pgTable("course_video_groups", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  courseId: varchar("course_id").notNull().references(() => courses.id, { onDelete: "cascade" }),
+  title: varchar("title", { length: 255 }).notNull(),
+  position: integer("position").notNull().default(0),
+  createdAt: timestamp("created_at").defaultNow(),
+}, (table) => [
+  index("idx_course_video_groups_course").on(table.courseId),
+]);
+
+export const courseVideos = pgTable("course_videos", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  courseId: varchar("course_id").notNull().references(() => courses.id, { onDelete: "cascade" }),
+  // Optional group; deleting the group leaves the video ungrouped
+  groupId: varchar("group_id").references(() => courseVideoGroups.id, { onDelete: "set null" }),
+  title: varchar("title", { length: 255 }).notNull(),
+  description: text("description"),
+  // "url" = YouTube/Vimeo link, "file" = uploaded MP4 in Supabase Storage
+  sourceType: varchar("source_type", { length: 10 }).notNull().default("url"),
+  url: text("url").notNull(),
+  position: integer("position").notNull().default(0),
+  createdAt: timestamp("created_at").defaultNow(),
+}, (table) => [
+  index("idx_course_videos_course").on(table.courseId),
+]);
+
+export const quizQuestions = pgTable("quiz_questions", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  courseId: varchar("course_id").notNull().references(() => courses.id, { onDelete: "cascade" }),
+  question: text("question").notNull(),
+  options: jsonb("options").$type<string[]>().notNull(),
+  correctIndex: integer("correct_index").notNull(),
+  position: integer("position").notNull().default(0),
+  createdAt: timestamp("created_at").defaultNow(),
+}, (table) => [
+  index("idx_quiz_questions_course").on(table.courseId),
+]);
+
+export const enrollmentQuizStatuses = ["pendiente", "aprobado", "reprobado"] as const;
+export type EnrollmentQuizStatus = typeof enrollmentQuizStatuses[number];
+export const presencialStatuses = ["pendiente", "aprobado", "reprobado"] as const;
+export type PresencialStatus = typeof presencialStatuses[number];
+
+// One row per student per course: online progress + in-person exam result
+export const courseEnrollments = pgTable("course_enrollments", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  courseId: varchar("course_id").notNull().references(() => courses.id, { onDelete: "cascade" }),
+  studentId: varchar("student_id").notNull().references(() => students.id, { onDelete: "cascade" }),
+  businessId: varchar("business_id").references(() => businesses.id),
+  // Opaque token the student's browser uses after entering with their RUT
+  accessToken: varchar("access_token", { length: 64 }).notNull().unique(),
+  watchedVideoIds: jsonb("watched_video_ids").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+  quizStatus: varchar("quiz_status", { length: 20 }).notNull().default("pendiente"),
+  quizScore: integer("quiz_score"),
+  quizAttempts: integer("quiz_attempts").notNull().default(0),
+  quizPassedAt: timestamp("quiz_passed_at"),
+  presencialStatus: varchar("presencial_status", { length: 20 }).notNull().default("pendiente"),
+  presencialScore: varchar("presencial_score", { length: 20 }),
+  presencialDate: date("presencial_date"),
+  presencialNotes: text("presencial_notes"),
+  presencialRecordedById: varchar("presencial_recorded_by_id").references(() => users.id),
+  // Who took the in-person exam and the signed record they uploaded (private storage path)
+  presencialExaminer: varchar("presencial_examiner", { length: 255 }),
+  presencialDocumentPath: text("presencial_document_path"),
+  presencialRecordedAt: timestamp("presencial_recorded_at"),
+  // "evaluador" (via the exam link in the PDF) or "admin"
+  presencialSource: varchar("presencial_source", { length: 20 }),
+  // Token in the exam PDF's QR so the examiner can upload the result
+  examToken: varchar("exam_token", { length: 40 }).unique(),
+  certificateId: varchar("certificate_id").references(() => certificates.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+}, (table) => [
+  uniqueIndex("uq_course_enrollments_course_student").on(table.courseId, table.studentId),
+  index("idx_course_enrollments_business").on(table.businessId),
+]);
+
+// One row per quiz attempt. While "en_curso" the student answers one question
+// at a time; the server times each question (course.secondsPerQuestion).
+export const quizAttempts = pgTable("quiz_attempts", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  enrollmentId: varchar("enrollment_id").notNull().references(() => courseEnrollments.id, { onDelete: "cascade" }),
+  status: varchar("status", { length: 20 }).notNull().default("terminado"),
+  // Snapshot of the question order when the attempt started
+  questionIds: jsonb("question_ids").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+  currentIndex: integer("current_index").notNull().default(0),
+  questionStartedAt: timestamp("question_started_at"),
+  // questionId -> chosen option (-1 = time ran out)
+  answers: jsonb("answers").$type<Record<string, number>>().notNull().default(sql`'{}'::jsonb`),
+  score: integer("score").notNull().default(0),
+  passed: boolean("passed").notNull().default(false),
+  finishedAt: timestamp("finished_at"),
+  createdAt: timestamp("created_at").defaultNow(),
+}, (table) => [
+  index("idx_quiz_attempts_enrollment").on(table.enrollmentId),
+]);
+
+export type Course = typeof courses.$inferSelect;
+export type InsertCourse = typeof courses.$inferInsert;
+export type CourseVideo = typeof courseVideos.$inferSelect;
+export type CourseVideoGroup = typeof courseVideoGroups.$inferSelect;
+export type InsertCourseVideo = typeof courseVideos.$inferInsert;
+export type QuizQuestion = typeof quizQuestions.$inferSelect;
+export type InsertQuizQuestion = typeof quizQuestions.$inferInsert;
+export type CourseEnrollment = typeof courseEnrollments.$inferSelect;
+export type QuizAttempt = typeof quizAttempts.$inferSelect;
+
+export type CourseWithCounts = Course & {
+  videoCount: number;
+  questionCount: number;
+  enrollmentCount: number;
+  certificateTypeName?: string | null;
+};
+
+export type CourseRecord = {
+  courseId: string;
+  courseTitle: string;
+  quizPassedAt: string | null;
+  presencialStatus: string;
+  presencialDate: string | null;
+  quizScore?: number | null;
+  quizAttempts?: number;
+  presencialScore?: string | null;
+  presencialNotes?: string | null;
+  presencialExaminer?: string | null;
+  hasPresencialDocument?: boolean;
+};
+
+export type EnrollmentWithStudent = Omit<CourseEnrollment, "accessToken" | "examToken" | "presencialDocumentPath"> & {
+  hasPresencialDocument: boolean;
+  hasExamLink: boolean;
+  studentName: string;
+  studentRut: string;
+  companyName?: string | null;
+};
+
+/**
+ * Turn a YouTube or Vimeo link into its embeddable URL.
+ * Returns null when the link is not recognised.
+ */
+export function toEmbedUrl(raw: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    return null;
+  }
+  const host = url.hostname.replace(/^www\.|^m\./, "");
+  if (host === "youtu.be") {
+    const id = url.pathname.slice(1).split("/")[0];
+    return id ? `https://www.youtube.com/embed/${id}` : null;
+  }
+  if (host === "youtube.com" || host === "youtube-nocookie.com") {
+    if (url.pathname === "/watch") {
+      const id = url.searchParams.get("v");
+      return id ? `https://www.youtube.com/embed/${id}` : null;
+    }
+    const m = url.pathname.match(/^\/(embed|shorts|live)\/([^/?]+)/);
+    return m ? `https://www.youtube.com/embed/${m[2]}` : null;
+  }
+  if (host === "vimeo.com") {
+    const m = url.pathname.match(/^\/(\d+)(?:\/([a-zA-Z0-9]+))?/);
+    if (!m) return null;
+    return `https://player.vimeo.com/video/${m[1]}${m[2] ? `?h=${m[2]}` : ""}`;
+  }
+  if (host === "player.vimeo.com") {
+    return url.toString();
+  }
+  return null;
+}

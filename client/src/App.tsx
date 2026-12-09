@@ -21,6 +21,10 @@ import Businesses from "@/pages/businesses";
 import Companies from "@/pages/companies";
 import Students from "@/pages/students";
 import Settings from "@/pages/settings";
+import Courses from "@/pages/courses";
+import CourseDetail from "@/pages/course-detail";
+import CoursePublic from "@/pages/course-public";
+import ExamPublic from "@/pages/exam-public";
 
 function AppLayout({ children }: { children: React.ReactNode }) {
   const style = {
@@ -64,6 +68,8 @@ function AuthenticatedRoutes() {
         <Route path="/users" component={Users} />
         <Route path="/businesses" component={Businesses} />
         <Route path="/settings" component={Settings} />
+        <Route path="/courses" component={Courses} />
+        <Route path="/courses/:id" component={CourseDetail} />
         <Route component={NotFound} />
       </Switch>
     </AppLayout>
@@ -87,6 +93,8 @@ function Router() {
   return (
     <Switch>
       <Route path="/validate/:id" component={Validate} />
+      <Route path="/curso/:token" component={CoursePublic} />
+      <Route path="/examen/:token" component={ExamPublic} />
       {!isAuthenticated ? (
         <Route path="/" component={Landing} />
       ) : (

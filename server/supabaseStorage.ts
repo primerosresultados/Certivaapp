@@ -128,3 +128,118 @@ export async function deleteFile(publicUrl: string): Promise<void> {
 }
 
 export { supabase, BUCKET_NAME };
+
+// ============= VIDEOS (cursos online) =============
+
+const VIDEO_BUCKET = "certiva-videos";
+const VIDEO_MAX_BYTES = 500 * 1024 * 1024; // 500MB, the Supabase project limit may be lower
+const VIDEO_MIME_TYPES = ["video/mp4", "video/webm", "video/quicktime"];
+
+let videoBucketReady = false;
+
+async function ensureVideoBucket(): Promise<void> {
+  if (videoBucketReady) return;
+  const { error } = await supabase.storage.getBucket(VIDEO_BUCKET);
+  if (error) {
+    const { error: createError } = await supabase.storage.createBucket(VIDEO_BUCKET, {
+      public: true,
+      fileSizeLimit: VIDEO_MAX_BYTES,
+      allowedMimeTypes: VIDEO_MIME_TYPES,
+    });
+    if (createError && !createError.message?.toLowerCase().includes("already exists")) {
+      throw createError;
+    }
+  }
+  videoBucketReady = true;
+}
+
+/**
+ * Create a one-time signed URL so the browser uploads the video straight to
+ * Supabase Storage (videos are too big to pass through the server's memory).
+ */
+export async function createVideoUploadUrl(mimeType: string, folder: string): Promise<{
+  signedUrl: string;
+  publicUrl: string;
+  path: string;
+}> {
+  if (!VIDEO_MIME_TYPES.includes(mimeType)) {
+    throw new Error("Formato de video no permitido. Usa MP4, WebM o MOV.");
+  }
+  await ensureVideoBucket();
+  const ext = mimeType === "video/webm" ? "webm" : mimeType === "video/quicktime" ? "mov" : "mp4";
+  const path = `${folder}/${nanoid()}.${ext}`;
+  const { data, error } = await supabase.storage.from(VIDEO_BUCKET).createSignedUploadUrl(path);
+  if (error || !data) {
+    throw new Error(`No se pudo preparar la subida: ${error?.message}`);
+  }
+  const { data: urlData } = supabase.storage.from(VIDEO_BUCKET).getPublicUrl(path);
+  return { signedUrl: data.signedUrl, publicUrl: urlData.publicUrl, path };
+}
+
+/** Delete an uploaded course video by its public URL. */
+export async function deleteVideoFile(publicUrl: string): Promise<void> {
+  try {
+    const url = new URL(publicUrl);
+    const prefix = `/storage/v1/object/public/${VIDEO_BUCKET}/`;
+    if (!url.pathname.startsWith(prefix)) return;
+    const filePath = url.pathname.slice(prefix.length);
+    const { error } = await supabase.storage.from(VIDEO_BUCKET).remove([filePath]);
+    if (error) console.error("Error deleting video:", error);
+  } catch (err) {
+    console.error("Error parsing video URL for deletion:", err);
+  }
+}
+
+// ============= ACTAS DE EXAMEN PRESENCIAL (privadas) =============
+
+const ACTA_BUCKET = "certiva-actas";
+const ACTA_MAX_BYTES = 10 * 1024 * 1024; // 10MB
+export const ACTA_MIME_TYPES = ["application/pdf", "image/jpeg", "image/png", "image/webp", "image/heic"];
+
+let actaBucketReady = false;
+
+async function ensureActaBucket(): Promise<void> {
+  if (actaBucketReady) return;
+  const { error } = await supabase.storage.getBucket(ACTA_BUCKET);
+  if (error) {
+    // Private: the signed exam record has personal data, it's served with short-lived signed URLs
+    const { error: createError } = await supabase.storage.createBucket(ACTA_BUCKET, {
+      public: false,
+      fileSizeLimit: ACTA_MAX_BYTES,
+      allowedMimeTypes: ACTA_MIME_TYPES,
+    });
+    if (createError && !createError.message?.toLowerCase().includes("already exists")) {
+      throw createError;
+    }
+  }
+  actaBucketReady = true;
+}
+
+/** Upload the signed in-person exam record. Returns its storage path (not a public URL). */
+export async function uploadActa(buffer: Buffer, mimeType: string, folder: string): Promise<string> {
+  if (!ACTA_MIME_TYPES.includes(mimeType)) {
+    throw new Error("Formato no permitido. Sube un PDF o una foto (JPG, PNG, WEBP o HEIC).");
+  }
+  if (buffer.length > ACTA_MAX_BYTES) {
+    throw new Error("El archivo supera los 10 MB.");
+  }
+  await ensureActaBucket();
+  const ext =
+    mimeType === "application/pdf" ? "pdf" : mimeType === "image/png" ? "png" : mimeType === "image/webp" ? "webp" : mimeType === "image/heic" ? "heic" : "jpg";
+  const path = `${folder}/${nanoid()}.${ext}`;
+  const { error } = await supabase.storage.from(ACTA_BUCKET).upload(path, buffer, { contentType: mimeType, upsert: false });
+  if (error) throw new Error(`No se pudo guardar el archivo: ${error.message}`);
+  return path;
+}
+
+/** Short-lived link to view a stored exam record. */
+export async function getActaSignedUrl(path: string): Promise<string> {
+  const { data, error } = await supabase.storage.from(ACTA_BUCKET).createSignedUrl(path, 600);
+  if (error || !data) throw new Error(`No se pudo abrir el archivo: ${error?.message}`);
+  return data.signedUrl;
+}
+
+export async function deleteActa(path: string): Promise<void> {
+  const { error } = await supabase.storage.from(ACTA_BUCKET).remove([path]);
+  if (error) console.error("Error deleting acta:", error);
+}

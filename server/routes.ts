@@ -9,6 +9,7 @@ import sharp from "sharp";
 import { nanoid } from "nanoid";
 import { storage } from "./storage";
 import { uploadFile } from "./supabaseStorage";
+import { registerCourseRoutes, getCourseRecordForCertificate } from "./courseRoutes";
 import { 
   isAuthenticated, 
   requireAdmin, 
@@ -109,6 +110,9 @@ const loginSchema = z.object({
 });
 
 export async function registerRoutes(httpServer: Server, app: Express): Promise<Server> {
+  // ============= CURSOS ONLINE (videos + quiz) =============
+  registerCourseRoutes(app);
+
   // ============= AUTH ROUTES =============
   app.post('/api/auth/register', async (req: Request, res: Response) => {
     try {
@@ -1403,6 +1407,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
           ...certificate.certificateType,
           customFields,
         },
+        courseRecord: await getCourseRecordForCertificate(certificate.id, true),
       });
     } catch (error) {
       console.error("Error fetching certificate:", error);
@@ -3064,7 +3069,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       if (!certificate) {
         return res.status(404).json({ message: "Certificate not found" });
       }
-      res.json(certificate);
+      res.json({ ...certificate, courseRecord: await getCourseRecordForCertificate(certificate.id, false) });
     } catch (error) {
       console.error("Error validating certificate:", error);
       res.status(500).json({ message: "Failed to validate certificate" });
