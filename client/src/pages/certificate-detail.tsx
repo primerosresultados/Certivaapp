@@ -22,9 +22,11 @@ import {
   XCircle,
   AlertTriangle,
   QrCode,
-  FileText
+  FileText,
+  PlayCircle,
+  ClipboardCheck,
 } from "lucide-react";
-import type { CertificateWithType } from "@shared/schema";
+import type { CertificateWithType, CourseRecord } from "@shared/schema";
 import { getCertificateStatus, formatDate, formatRut, getCategoryLabel } from "@/lib/authUtils";
 
 function StatusBadge({ status }: { status: 'valid' | 'expired' | 'expiring_soon' }) {
@@ -130,7 +132,7 @@ export default function CertificateDetail() {
 
   const [isDownloading, setIsDownloading] = useState(false);
 
-  const { data: certificate, isLoading } = useQuery<CertificateWithType>({
+  const { data: certificate, isLoading } = useQuery<CertificateWithType & { courseRecord?: CourseRecord | null }>({
     queryKey: ["/api/certificates", id],
     enabled: !!id,
   });
@@ -330,6 +332,28 @@ export default function CertificateDetail() {
                 label="Fecha de Vencimiento" 
                 value={formatDate(certificate.expiryDate)} 
               />
+
+              {certificate.courseRecord && (
+                <>
+                  <InfoRow
+                    icon={PlayCircle}
+                    label="Curso online"
+                    value={`${certificate.courseRecord.courseTitle} · quiz ${certificate.courseRecord.quizScore ?? "-"}% (${certificate.courseRecord.quizAttempts ?? 0} ${certificate.courseRecord.quizAttempts === 1 ? "intento" : "intentos"})`}
+                  />
+                  <InfoRow
+                    icon={ClipboardCheck}
+                    label="Examen presencial"
+                    value={[
+                      certificate.courseRecord.presencialStatus === "aprobado" ? "Aprobado" : certificate.courseRecord.presencialStatus,
+                      certificate.courseRecord.presencialScore ? `nota ${certificate.courseRecord.presencialScore}` : null,
+                      certificate.courseRecord.presencialDate ? formatDate(certificate.courseRecord.presencialDate) : null,
+                      certificate.courseRecord.presencialExaminer ? `evaluó ${certificate.courseRecord.presencialExaminer}` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  />
+                </>
+              )}
 
               {/* Campos Personalizados */}
               {certificate.customFieldValues && 

@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from "react";
-import { useQuery, useMutation } from "@tanstack/react-query";
+import { useQuery, useMutation, keepPreviousData } from "@tanstack/react-query";
 import { Link } from "wouter";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -293,7 +293,7 @@ export default function Certificates() {
   useEffect(() => {
     const timer = setTimeout(() => {
       setDebouncedSearch(search);
-    }, 400);
+    }, 300);
     return () => clearTimeout(timer);
   }, [search]);
 
@@ -306,6 +306,8 @@ export default function Certificates() {
     perPage: number;
   }>({
     queryKey: [certificatesQueryUrl],
+    // Keep showing the current list while the next search loads (no flicker, input keeps focus)
+    placeholderData: keepPreviousData,
   });
 
   const createMutation = useMutation({

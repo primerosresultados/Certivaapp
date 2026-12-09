@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useMemo, useEffect, useDeferredValue } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -51,6 +51,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { useToast } from "@/hooks/use-toast";
 import { queryClient, apiRequest } from "@/lib/queryClient";
+import { normalizeSearch, matchesSearch, LIST_PAGE_SIZE } from "@/lib/search";
 import { isUnauthorizedError } from "@/lib/authUtils";
 import { 
   Plus, 
@@ -207,19 +208,21 @@ export default function Students() {
     queryKey: ["/api/companies"],
   });
 
-  const filteredStudents = students?.filter(student => {
-    const matchesSearch = 
-      student.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      student.rut.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      student.email?.toLowerCase().includes(searchQuery.toLowerCase());
-    
-    const matchesCompany = 
-      companyFilter === "all" || 
-      (companyFilter === "none" && !student.companyId) ||
-      student.companyId === companyFilter;
-    
-    return matchesSearch && matchesCompany;
-  });
+  // Filter against a deferred copy of the text so typing never waits for the table to re-render
+  const deferredSearch = useDeferredValue(searchQuery);
+  const [visibleCount, setVisibleCount] = useState(LIST_PAGE_SIZE);
+  useEffect(() => setVisibleCount(LIST_PAGE_SIZE), [deferredSearch, companyFilter]);
+
+  const filteredStudents = useMemo(() => {
+    const q = normalizeSearch(deferredSearch);
+    return students?.filter((student) => {
+      const matchesCompany =
+        companyFilter === "all" ||
+        (companyFilter === "none" && !student.companyId) ||
+        student.companyId === companyFilter;
+      return matchesCompany && matchesSearch(q, student.name, student.rut, student.email);
+    });
+  }, [students, deferredSearch, companyFilter]);
 
   const createMutation = useMutation({
     mutationFn: async (data: FormData) => {
@@ -411,7 +414,7 @@ export default function Students() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {filteredStudents.map((student) => (
+              {filteredStudents.slice(0, visibleCount).map((student) => (
                 <TableRow key={student.id} data-testid={`row-student-${student.id}`}>
                   <TableCell className="font-medium" data-testid={`text-student-name-${student.id}`}>
                     {student.name}
@@ -454,6 +457,16 @@ export default function Students() {
               ))}
             </TableBody>
           </Table>
+          {filteredStudents.length > visibleCount && (
+            <div className="flex flex-col items-center gap-1 p-4">
+              <Button variant="outline" size="sm" onClick={() => setVisibleCount((n) => n + LIST_PAGE_SIZE)}>
+                Mostrar más
+              </Button>
+              <span className="text-xs text-muted-foreground">
+                Mostrando {visibleCount} de {filteredStudents.length} alumnos
+              </span>
+            </div>
+          )}
         </Card>
       ) : (
         <Card>

@@ -10,6 +10,7 @@ import {
   companies,
   students,
   certificateTemplates,
+  courses,
   type User,
   type UpsertUser,
   type Business,
@@ -38,7 +39,7 @@ import {
   type InsertCertificateTemplate,
 } from "@shared/schema";
 import { db } from "./db";
-import { eq, ilike, or, sql, desc, asc, and, count, gte, lte, lt, inArray } from "drizzle-orm";
+import { eq, ilike, or, sql, desc, asc, and, count, gte, lte, lt, inArray, getTableColumns } from "drizzle-orm";
 
 export interface IStorage {
   // Business operations
@@ -202,6 +203,8 @@ export class DatabaseStorage implements IStorage {
   async deleteBusiness(id: string): Promise<boolean> {
     return db.transaction(async (tx) => {
       // Delete in order respecting foreign key constraints
+      // 0. Online courses (videos, quiz, enrollments cascade via onDelete)
+      await tx.delete(courses).where(eq(courses.businessId, id));
       // 1. Students (reference companies and businesses)
       await tx.delete(students).where(eq(students.businessId, id));
       // 2. Companies (reference businesses)
@@ -492,7 +495,11 @@ export class DatabaseStorage implements IStorage {
         or(
           ilike(certificates.studentName, `%${search}%`),
           ilike(certificates.studentRut, `%${search}%`),
-          ilike(certificates.certificateNumber, `%${search}%`)
+          ilike(certificates.certificateNumber, `%${search}%`),
+          // Find "12345678" or "12345678-9" even though RUTs are stored as "12.345.678-9"
+          ...(/^[\d.\-\skK]+$/.test(search) && /\d{3,}/.test(search)
+            ? [sql`regexp_replace(${certificates.studentRut}, '[^0-9kK]', '', 'g') ilike ${`%${search.replace(/[^0-9kK]/g, "")}%`}`]
+            : [])
         )
       );
     }
@@ -519,25 +526,29 @@ export class DatabaseStorage implements IStorage {
 
     const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
 
-    const [totalResult] = await db
-      .select({ count: count() })
-      .from(certificates)
-      .where(whereClause);
-
     const offset = (page - 1) * perPage;
 
-    const result = await db
-      .select()
-      .from(certificates)
-      .leftJoin(certificateTypes, eq(certificates.certificateTypeId, certificateTypes.id))
-      .where(whereClause)
-      .orderBy(desc(certificates.createdAt), desc(certificates.id))
-      .limit(perPage)
-      .offset(offset);
+    // The list never shows the QR (a ~10KB base64 image per row), so leave it out
+    // of the payload; the detail and PDF endpoints still load it.
+    const { qrCode: _qrCode, ...listColumns } = getTableColumns(certificates);
+
+    // Count and page run in parallel instead of one after the other
+    const [[totalResult], result] = await Promise.all([
+      db.select({ count: count() }).from(certificates).where(whereClause),
+      db
+        .select({ certificate: listColumns, certificateType: certificateTypes })
+        .from(certificates)
+        .leftJoin(certificateTypes, eq(certificates.certificateTypeId, certificateTypes.id))
+        .where(whereClause)
+        .orderBy(desc(certificates.createdAt), desc(certificates.id))
+        .limit(perPage)
+        .offset(offset),
+    ]);
 
     const certsWithType: CertificateWithType[] = result.map((r) => ({
-      ...r.certificates,
-      certificateType: r.certificate_types!,
+      ...r.certificate,
+      qrCode: null,
+      certificateType: r.certificateType!,
     }));
 
     return { certificates: certsWithType, total: Number(totalResult.count) };

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useMemo, useEffect, useDeferredValue } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -43,6 +43,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { useToast } from "@/hooks/use-toast";
 import { queryClient, apiRequest } from "@/lib/queryClient";
+import { normalizeSearch, matchesSearch, LIST_PAGE_SIZE } from "@/lib/search";
 import { isUnauthorizedError } from "@/lib/authUtils";
 import { 
   Plus, 
@@ -202,11 +203,15 @@ export default function Companies() {
     queryKey: ["/api/companies"],
   });
 
-  const filteredCompanies = companies?.filter(company => 
-    company.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    company.rut?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    company.contactName?.toLowerCase().includes(searchQuery.toLowerCase())
-  );
+  // Filter against a deferred copy of the text so typing never waits for the table to re-render
+  const deferredSearch = useDeferredValue(searchQuery);
+  const [visibleCount, setVisibleCount] = useState(LIST_PAGE_SIZE);
+  useEffect(() => setVisibleCount(LIST_PAGE_SIZE), [deferredSearch]);
+
+  const filteredCompanies = useMemo(() => {
+    const q = normalizeSearch(deferredSearch);
+    return companies?.filter((company) => matchesSearch(q, company.name, company.rut, company.contactName));
+  }, [companies, deferredSearch]);
 
   const createMutation = useMutation({
     mutationFn: async (data: FormData) => {
@@ -384,7 +389,7 @@ export default function Companies() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {filteredCompanies.map((company) => (
+              {filteredCompanies.slice(0, visibleCount).map((company) => (
                 <TableRow key={company.id} data-testid={`row-company-${company.id}`}>
                   <TableCell className="font-medium" data-testid={`text-company-name-${company.id}`}>
                     {company.name}
@@ -423,6 +428,16 @@ export default function Companies() {
               ))}
             </TableBody>
           </Table>
+          {filteredCompanies.length > visibleCount && (
+            <div className="flex flex-col items-center gap-1 p-4">
+              <Button variant="outline" size="sm" onClick={() => setVisibleCount((n) => n + LIST_PAGE_SIZE)}>
+                Mostrar más
+              </Button>
+              <span className="text-xs text-muted-foreground">
+                Mostrando {visibleCount} de {filteredCompanies.length} empresas
+              </span>
+            </div>
+          )}
         </Card>
       ) : (
         <Card>

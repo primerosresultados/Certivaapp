@@ -67,10 +67,13 @@ import {
   Settings,
   ListPlus,
   Copy,
-  FileText
+  FileText,
+  PlayCircle,
 } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
-import type { CertificateType, CertificateCategory, CertificateTypeSigner, CertificateTypeLogo, CertificateTypeWithDetails, CustomField } from "@shared/schema";
+import { Badge } from "@/components/ui/badge";
+import { Link } from "wouter";
+import type { CourseWithCounts, CertificateType, CertificateCategory, CertificateTypeSigner, CertificateTypeLogo, CertificateTypeWithDetails, CustomField } from "@shared/schema";
 import { certificateCategories } from "@shared/schema";
 
 const categoryLabels: Record<CertificateCategory, string> = {
@@ -99,12 +102,14 @@ function TypeCard({
   type, 
   onEdit, 
   onDelete,
-  certificateCount
+  certificateCount,
+  courses,
 }: { 
   type: CertificateType; 
   onEdit: (type: CertificateType) => void;
   onDelete: (type: CertificateType) => void;
   certificateCount: number;
+  courses: CourseWithCounts[];
 }) {
   const category = (type.category || "cursos") as CertificateCategory;
   const IconComponent = categoryIcons[category] || FolderOpen;
@@ -154,6 +159,23 @@ function TypeCard({
                   <Award className="w-3 h-3 sm:w-4 sm:h-4" />
                   {certificateCount} cert.
                 </span>
+              </div>
+              <div className="mt-2 sm:mt-3 flex flex-wrap gap-1.5">
+                {courses.map((c) => (
+                  <Link key={c.id} href={`/courses/${c.id}`}>
+                    <Badge variant="secondary" className="cursor-pointer gap-1" data-testid={`badge-type-course-${c.id}`}>
+                      <PlayCircle className="w-3 h-3" />
+                      {c.title}
+                      {!c.isPublished && <span className="text-muted-foreground">· borrador</span>}
+                    </Badge>
+                  </Link>
+                ))}
+                <Link href={`/courses?tipo=${type.id}`}>
+                  <Badge variant="outline" className="cursor-pointer gap-1" data-testid={`button-type-new-course-${type.id}`}>
+                    <Plus className="w-3 h-3" />
+                    {courses.length === 0 ? "Crear curso online" : "Otro curso"}
+                  </Badge>
+                </Link>
               </div>
             </div>
           </div>
@@ -981,6 +1003,8 @@ export default function CertificateTypes() {
     queryKey: ["/api/certificate-types"],
   });
 
+  const { data: courses } = useQuery<CourseWithCounts[]>({ queryKey: ["/api/courses"] });
+
   const { data: counts } = useQuery<Record<string, number>>({
     queryKey: ["/api/certificate-types/counts"],
   });
@@ -1190,6 +1214,7 @@ export default function CertificateTypes() {
                     onEdit={handleEdit} 
                     onDelete={handleDelete}
                     certificateCount={counts?.[type.id] || 0}
+                    courses={courses?.filter((c) => c.certificateTypeId === type.id) ?? []}
                   />
                 ))}
               </div>

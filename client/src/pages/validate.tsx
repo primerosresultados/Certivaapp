@@ -17,10 +17,11 @@ import {
   ShieldCheck,
   ShieldX,
   ShieldAlert,
-  ExternalLink
+  ExternalLink,
+  ClipboardCheck,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import type { CertificateWithType } from "@shared/schema";
+import type { CertificateWithType, CourseRecord } from "@shared/schema";
 import { getCertificateStatus, formatDate, formatRut, getCategoryLabel } from "@/lib/authUtils";
 
 function InfoRow({ icon: Icon, label, value }: {
@@ -118,7 +119,7 @@ export default function Validate() {
   const [match, params] = useRoute("/validate/:id");
   const id = params?.id;
 
-  const { data: certificate, isLoading, error } = useQuery<CertificateWithType>({
+  const { data: certificate, isLoading, error } = useQuery<CertificateWithType & { courseRecord?: CourseRecord | null }>({
     queryKey: ["/api/validate", id],
     enabled: !!id,
   });
@@ -174,6 +175,13 @@ export default function Validate() {
                   label={`N° ${categoryLabel}`} 
                   value={certificate.certificateNumber} 
                 />
+                {certificate.courseRecord && (
+                  <InfoRow
+                    icon={ClipboardCheck}
+                    label="Evaluación"
+                    value="Curso online y examen presencial aprobados"
+                  />
+                )}
                 <InfoRow 
                   icon={Calendar} 
                   label="Fecha de Emisión" 

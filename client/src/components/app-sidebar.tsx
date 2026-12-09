@@ -28,6 +28,7 @@ import {
   GraduationCap,
   Briefcase,
   Settings,
+  PlayCircle,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import type { UserRole } from "@shared/schema";
@@ -47,6 +48,11 @@ const menuItems = [
     title: "Tipos de Certificados",
     url: "/certificate-types",
     icon: FolderOpen,
+  },
+  {
+    title: "Cursos online",
+    url: "/courses",
+    icon: PlayCircle,
   },
   {
     title: "Historial",
